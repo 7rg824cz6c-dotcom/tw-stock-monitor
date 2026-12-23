@@ -3,7 +3,7 @@
 """每日「今天值得留意」提醒(GitHub Actions 每個交易日 21:45 跟著籌碼補齊後執行,見 chips-evening.yml)。
 
 名單來自本機小星同步到 Google Drive 的 alert_watch.json:每個使用者的持股、關注股、提醒規則、敏感度、收件信箱。
-檢查五種事件:單日大漲大跌、爆量、外資連續買賣超、融資快速增加、持股跌破停損參考價(收盤 − 2×ATR14)。
+檢查六種事件:單日大漲大跌、爆量、外資連續買賣超、融資快速增加、持股跌破停損參考價(收盤 − 2×ATR14)、快要除權息(證交所與櫃買中心的預告表)。
 有事件才寄信;每個事件附一句白話說明。研究用,不是投資建議。
 
 用法:
@@ -138,7 +138,55 @@ def market_context(date):
     return {"taiex": taiex, "ind_avg": ind_avg, "ind_of": ind_of}
 
 
-_CTX = {}
+TWSE_EXDIV = "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL"      # 上市除權除息預告表
+TPEX_EXDIV = "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost"        # 上櫃(含上櫃 ETF)
+_EXDIV = {}
+
+
+def _roc(s):
+    """民國日期 '1160107' → '2027-01-07'。"""
+    s = str(s).strip()
+    if len(s) != 7 or not s.isdigit():
+        return None
+    return f"{int(s[:3]) + 1911}-{s[3:5]}-{s[5:]}"
+
+
+def exdiv_schedule():
+    """{代號: (除權息日 'YYYY-MM-DD', 每股現金股利或 None, '息'/'權'/'權息')};官方預告表,每次執行只抓一次。抓不到就空的。"""
+    if "data" in _EXDIV:
+        return _EXDIV["data"]
+    import netutil as N
+    out = {}
+    try:
+        for x in N.get_json(TWSE_EXDIV, timeout=60, headers=UA):
+            d = _roc(x.get("Date"))
+            if d:
+                out[str(x.get("Code", "")).strip()] = (d, _num(x.get("CashDividend")) or None, str(x.get("Exdividend", "")).strip())
+        for x in N.get_json(TPEX_EXDIV, timeout=60, headers=UA):
+            d = _roc(x.get("ExRrightsExDividendDate"))
+            if d:
+                kind = str(x.get("ExRrightsExDividend", "")).replace("除", "").strip()
+                out[str(x.get("SecuritiesCompanyCode", "")).strip()] = (d, _num(x.get("CashDividend")) or None, kind)
+    except Exception as e:
+        print(f"除權息預告表抓不到,這次不提醒除息:{type(e).__name__}: {e}")
+    _EXDIV["data"] = out
+    return out
+
+
+def exdiv_event(code, date, close, sched=None):
+    """除權息日是「下一個交易日」或「三個交易日後」才提醒(提前一次、前一天再一次,不會天天寄)。"""
+    import pandas as pd
+    x = (exdiv_schedule() if sched is None else sched).get(code)
+    if not x or x[0] <= date:
+        return None
+    n = len(pd.bdate_range(date, x[0])) - 1          # 只扣週末,遇到國定假日會差一天
+    if n not in (1, 3):
+        return None
+    when = "下一個交易日" if n == 1 else "三個交易日後"
+    msg = f"{when}({x[0][5:]})除{x[2] or '息'}"
+    if x[1]:
+        msg += f",每股配 {x[1]:g} 元" + (f"(以今天收盤算約 {x[1] / close * 100:.1f}%)" if close else "")
+    return msg + ";除息當天股價會先扣掉股利,領到股利本身不會變有錢,要填息才算賺到。前一天收盤前持有才領得到"
 
 
 def context_for(date):
@@ -198,6 +246,10 @@ def events_for(code, name, rules, level, holding=None, con=None, df=None, market
     m, mp = ch["margin"], ch["margin_prev"]
     if rules.get("margin", True) and m is not None and m >= margin_t and (mp is None or mp < margin_t):
         out.append(("融資", f"融資 5 天增加 {m:.0f}%,融資多半是散戶,籌碼較不穩"))
+    if rules.get("exdiv", True):
+        ex = exdiv_event(code, date, close)
+        if ex:
+            out.append(("除息", ex))
     if rules.get("stop", True) and holding is not None and len(df) >= 17:
         atr = _atr(df)
         stop_ref = float(c.iloc[-2] - 2 * atr.iloc[-2])
