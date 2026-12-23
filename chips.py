@@ -14,6 +14,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import time
 import urllib.request
@@ -37,6 +38,16 @@ WEB_MARGIN = ("https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
 def _get(url, timeout=25):
     # 走 netutil:處理 Python 3.13+ 對證交所憑證的嚴格驗證問題
     return N.get_json(url, timeout=timeout, headers=UA)
+
+
+def _keep(code):
+    """要存的代號:4 碼股票(含 0050 這類 4 碼 ETF),加上 00 開頭的 5~6 碼 ETF(00878、00631L、00679B、00405A);
+    權證(6 碼數字、不是 00 開頭)不存。"""
+    return bool(re.fullmatch(r"\d{4}|00\d{3,4}[A-Z]?", code))
+
+
+def is_etf(code):
+    return str(code).startswith("00")
 
 
 def _f(x):
@@ -114,7 +125,7 @@ def fetch_institutional(date=None):
     recs = []
     for r in rows:
         code = str(r.get("證券代號") or r.get("Code") or "").strip()
-        if not (code.isdigit() and len(code) == 4):
+        if not _keep(code):
             continue
         fn = pick(r, "外陸資買賣超股數(不含外資自營商)", "外資買賣超股數", "ForeignInvestors")
         tn = pick(r, "投信買賣超股數", "SecuritiesInvestmentTrust")
@@ -154,7 +165,7 @@ def fetch_margin(date=None):
         # 融資資料因此停更好幾週——中英文都認;若有資料卻解析不出任何一筆,改走網頁版端點。
         for r in rows:
             code = str(r.get("Code") or r.get("股票代號") or "").strip()
-            if code.isdigit() and len(code) == 4:
+            if _keep(code):
                 recs.append({"code": code,
                              "margin_bal": _f(r.get("MarginBalance")
                                               or r.get("MarginPurchaseTodayBalance")
@@ -201,7 +212,7 @@ def fetch_margin(date=None):
         if not isinstance(row, (list, tuple)) or len(row) <= i_mgn:
             continue
         code = str(row[i_code]).strip()
-        if not (code.isdigit() and len(code) == 4):
+        if not _keep(code):
             continue
         recs.append({
             "code": code,
@@ -232,7 +243,7 @@ def fetch_institutional_otc(date):
     recs = []
     for r in _tpex_rows(WEB_TPEX_INST, date):
         code = str(r[0]).strip()
-        if code.isdigit() and len(code) == 4 and len(r) >= 24:
+        if _keep(code) and len(r) >= 24:
             recs.append({"code": code, "foreign_net": _f(r[4]), "trust_net": _f(r[13]),
                          "dealer_net": _f(r[22]), "total_net": _f(r[23])})
     return pd.DataFrame(recs)
@@ -243,7 +254,7 @@ def fetch_margin_otc(date):
     recs = []
     for r in _tpex_rows(WEB_TPEX_MARGIN, date):
         code = str(r[0]).strip()
-        if code.isdigit() and len(code) == 4 and len(r) >= 15:
+        if _keep(code) and len(r) >= 15:
             recs.append({"code": code, "margin_bal": _f(r[6]), "short_bal": _f(r[14])})
     return pd.DataFrame(recs)
 
@@ -284,6 +295,22 @@ def backfill_otc(con, days=5, pause=2.0):
             print(f"  上櫃 {d}:法人 {n} / 融資 {nm} 檔")
         except Exception as e:
             print(f"  上櫃 {d} 失敗:{e}")
+        time.sleep(pause)
+    return len(todo)
+
+
+def backfill_etf(con, days=20, recent=120, pause=3.0):
+    """回補 ETF 籌碼:以前只存 4 碼代號,00878、00919 這類 5~6 碼 ETF 沒有資料。
+    只補最近 recent 個交易日裡還沒有 5 碼以上代號的日子(由新到舊,一次最多 days 天),每晚補一點,不會一次打太多請求。"""
+    dates = [r[0] for r in con.execute("SELECT DISTINCT date FROM inst ORDER BY date DESC LIMIT ?", (recent,))]
+    have = {r[0] for r in con.execute("SELECT DISTINCT date FROM inst WHERE length(code) > 4")}
+    todo = [d for d in dates if d not in have][:days]
+    for d in todo:
+        try:
+            n, nm = update_today(con, d)
+            print(f"  ETF 回補 {d}:法人 {n} / 融資 {nm} 檔")
+        except Exception as e:
+            print(f"  ETF 回補 {d} 失敗:{e}")
         time.sleep(pause)
     return len(todo)
 

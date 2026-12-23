@@ -18,6 +18,7 @@ def main():
     C.backfill(con, days=5, pause=3.0)      # 前幾天若有漏掉的也一起補
     otc_days = int(os.environ.get("OTC_DAYS") or 5)   # 手動執行時可指定一次補多天的上櫃籌碼
     C.backfill_otc(con, days=otc_days)
+    C.backfill_etf(con, days=int(os.environ.get("ETF_DAYS") or 20))    # 5 碼 ETF 的舊資料每晚補 20 天,約一週補完近 120 天
     fixed = C.repair_dealer(con)
     if fixed:
         print(f"修正自營商欄位 {fixed} 筆")
