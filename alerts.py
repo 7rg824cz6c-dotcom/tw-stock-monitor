@@ -138,6 +138,7 @@ def market_context(date):
     return {"taiex": taiex, "ind_avg": ind_avg, "ind_of": ind_of}
 
 
+_CTX = {}
 TWSE_EXDIV = "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL"      # 上市除權除息預告表
 TPEX_EXDIV = "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost"        # 上櫃(含上櫃 ETF)
 _EXDIV = {}
@@ -153,7 +154,8 @@ def _roc(s):
 
 def exdiv_schedule():
     """{代號: (除權息日 'YYYY-MM-DD', 每股現金股利或 None, '息'/'權'/'權息')};官方預告表,每次執行只抓一次。抓不到就空的。"""
-    if "data" in _EXDIV:
+    import time
+    if "data" in _EXDIV and time.time() - _EXDIV["t"] < 6 * 3600:     # 小星一直開著:半天重抓一次
         return _EXDIV["data"]
     import netutil as N
     out = {}
@@ -169,7 +171,7 @@ def exdiv_schedule():
                 out[str(x.get("SecuritiesCompanyCode", "")).strip()] = (d, _num(x.get("CashDividend")) or None, kind)
     except Exception as e:
         print(f"除權息預告表抓不到,這次不提醒除息:{type(e).__name__}: {e}")
-    _EXDIV["data"] = out
+    _EXDIV["data"], _EXDIV["t"] = out, time.time()
     return out
 
 
